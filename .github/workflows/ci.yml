@@ -68,7 +68,8 @@ jobs:
           ver = app["CFBundleShortVersionString"]
           with open("scripts/make_release.sh", "r", encoding="utf-8") as f:
               rel = f.read()
-          assert f'VERSION="${{1:-{ver}}}"' in rel, f"make_release.sh default version out of sync with {ver}"
+          expected = 'VERSION="${1:-' + ver + '}"'
+          assert expected in rel, f"make_release.sh default version out of sync with {ver}"
           print(f"PASS: Info.plist, ControlExtension-Info.plist, and make_release.sh synced at v{ver} (build {app['CFBundleVersion']}).")
           PY
 
