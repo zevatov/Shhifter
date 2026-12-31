@@ -10,8 +10,8 @@ let package = Package(
         .executable(name: "LiquidMixer", targets: ["LiquidMixer"])
     ],
     targets: [
-        .executableTarget(
-            name: "LiquidMixer",
+        .target(
+            name: "LiquidMixerCore",
             path: "Sources/LiquidMixer",
             linkerSettings: [
                 .linkedFramework("Accelerate"),
@@ -23,6 +23,16 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("ServiceManagement")
             ]
+        ),
+        .executableTarget(
+            name: "LiquidMixer",
+            dependencies: ["LiquidMixerCore"],
+            path: "Sources/LiquidMixerMain"
+        ),
+        .testTarget(
+            name: "LiquidMixerTests",
+            dependencies: ["LiquidMixerCore"],
+            path: "Tests/LiquidMixerTests"
         )
     ]
 )

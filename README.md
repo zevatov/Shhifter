@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zevatov/Shhifter/actions/workflows/ci.yml"><img src="https://github.com/zevatov/Shhifter/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-black?style=flat-square&logo=apple" alt="macOS 26+" />
   <img src="https://img.shields.io/badge/Swift-6.2-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 6.2" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square&logo=open-source-initiative&logoColor=white" alt="MIT License" />

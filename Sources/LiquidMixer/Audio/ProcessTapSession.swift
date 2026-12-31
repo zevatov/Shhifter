@@ -38,12 +38,62 @@ final class ProcessTapSession: @unchecked Sendable {
         stop()
     }
 
-    func updateGain(volume: Float, isMuted: Bool) {
-        // Quadratic curve feels natural for human hearing on 0...1 sliders.
+    static let gainSmoothingCoeff: Float = 0.005
+    static let gainSteadyThreshold: Float = 0.0001
+
+    /// Quadratic curve feels natural for human hearing on 0...1 sliders.
+    static func perceptualGain(for volume: Float) -> Float {
         let clamped = max(0, min(1, volume))
-        let perceptualGain = clamped * clamped
+        return clamped * clamped
+    }
+
+    /// Processes a single float audio buffer from input to output with steady-state SIMD `vDSP_vsmul`
+    /// or click-free exponential gain smoothing, returning the updated smoothed gain.
+    @inline(__always)
+    static func processBuffer(
+        inPtr: UnsafePointer<Float>,
+        inSamples: Int,
+        outPtr: UnsafeMutablePointer<Float>,
+        outSamples: Int,
+        outByteSize: Int,
+        currentGain: Float,
+        desiredGain: Float,
+        smoothingCoeff: Float = gainSmoothingCoeff
+    ) -> Float {
+        let sampleCount = min(inSamples, outSamples)
+        var gain = currentGain
+
+        if abs(desiredGain - gain) < gainSteadyThreshold {
+            gain = desiredGain
+            if gain == 0 {
+                memset(outPtr, 0, outByteSize)
+            } else if gain == 1.0 {
+                if sampleCount > 0 {
+                    memcpy(outPtr, inPtr, sampleCount * MemoryLayout<Float>.size)
+                }
+            } else if sampleCount > 0 {
+                var scalarGain = gain
+                vDSP_vsmul(inPtr, 1, &scalarGain, outPtr, 1, vDSP_Length(sampleCount))
+            }
+        } else {
+            for i in 0..<sampleCount {
+                gain += (desiredGain - gain) * smoothingCoeff
+                outPtr[i] = inPtr[i] * gain
+            }
+        }
+
+        if outSamples > sampleCount {
+            let remainingBytes = (outSamples - sampleCount) * MemoryLayout<Float>.size
+            memset(outPtr.advanced(by: sampleCount), 0, remainingBytes)
+        }
+
+        return gain
+    }
+
+    func updateGain(volume: Float, isMuted: Bool) {
+        let target = Self.perceptualGain(for: volume)
         gainLock.withLock { state in
-            state.targetGain = perceptualGain
+            state.targetGain = target
             state.isMuted = isMuted
         }
     }
@@ -117,7 +167,6 @@ final class ProcessTapSession: @unchecked Sendable {
             }
 
             let bufferCount = min(inList.count, outList.count)
-            let smoothingCoeff: Float = 0.005
 
             for bufferIndex in 0..<bufferCount {
                 let inBuf = inList[bufferIndex]
@@ -129,32 +178,15 @@ final class ProcessTapSession: @unchecked Sendable {
 
                 let inSamples = Int(inBuf.mDataByteSize) / MemoryLayout<Float>.size
                 let outSamples = Int(outBuf.mDataByteSize) / MemoryLayout<Float>.size
-                let sampleCount = min(inSamples, outSamples)
-
-                var gain = currentSmoothedGain
-                if abs(desiredGain - gain) < 0.0001 {
-                    gain = desiredGain
-                    if gain == 0 {
-                        memset(outPtr, 0, Int(outBuf.mDataByteSize))
-                    } else if gain == 1.0 {
-                        if sampleCount > 0 {
-                            memcpy(outPtr, inPtr, sampleCount * MemoryLayout<Float>.size)
-                        }
-                    } else if sampleCount > 0 {
-                        var scalarGain = gain
-                        vDSP_vsmul(inPtr, 1, &scalarGain, outPtr, 1, vDSP_Length(sampleCount))
-                    }
-                } else {
-                    for i in 0..<sampleCount {
-                        gain += (desiredGain - gain) * smoothingCoeff
-                        outPtr[i] = inPtr[i] * gain
-                    }
-                }
-
-                if outSamples > sampleCount {
-                    let remainingBytes = (outSamples - sampleCount) * MemoryLayout<Float>.size
-                    memset(outPtr.advanced(by: sampleCount), 0, remainingBytes)
-                }
+                let gain = Self.processBuffer(
+                    inPtr: inPtr,
+                    inSamples: inSamples,
+                    outPtr: outPtr,
+                    outSamples: outSamples,
+                    outByteSize: Int(outBuf.mDataByteSize),
+                    currentGain: currentSmoothedGain,
+                    desiredGain: desiredGain
+                )
 
                 if bufferIndex == bufferCount - 1 {
                     currentSmoothedGain = gain

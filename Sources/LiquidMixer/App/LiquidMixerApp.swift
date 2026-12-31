@@ -3,9 +3,9 @@ import Carbon
 import ServiceManagement
 import SwiftUI
 
-@main
-struct LiquidMixerApp {
-    static func main() {
+@MainActor
+public enum LiquidMixerApp {
+    public static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

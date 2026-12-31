@@ -1,0 +1,3 @@
+import LiquidMixerCore
+
+LiquidMixerApp.main()

@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Secret Scan & Release Hygiene
+    runs-on: ubuntu-latest
+    env:
+      SECRET_SCAN_PATTERN: 'your_github_repo|\?key=|[?&](api_key|apikey|access_token|token)=|AIzaSy[A-Za-z0-9_-]{30,}'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Negative test — scanner flags injected leak
+        run: |
+          set -euo pipefail
+          CANARY_DIR="$(mktemp -d /tmp/leak-canary.XXXXXX)"
+          trap 'rm -rf "$CANARY_DIR"' EXIT
+          printf 'let url = "https://api.example.invalid/v1/endpoint?key=test"\n' > "$CANARY_DIR/canary.swift"
+          if grep -REnI "$SECRET_SCAN_PATTERN" "$CANARY_DIR"; then
+            echo "PASS: scanner flagged the injected leak."
+          else
+            echo "FATAL: scanner failed to flag canary." >&2
+            exit 1
+          fi
+
+      - name: Scan Sources/ and scripts/ for leaked secrets
+        run: |
+          set -o pipefail
+          if grep -REnI "$SECRET_SCAN_PATTERN" Sources/ scripts/; then
+            echo "FATAL: potential secret found." >&2
+            exit 1
+          else
+            rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "FATAL: grep failed with rc=$rc" >&2
+              exit 1
+            fi
+            echo "PASS: 0 leaked secrets in Sources/ and scripts/."
+          fi
+
+      - name: Check bash syntax & plist version consistency
+        run: |
+          set -euo pipefail
+          bash -n build_app.sh
+          bash -n scripts/make_release.sh
+          python3 - <<'PY'
+          import plistlib, re, sys
+          with open("Resources/Info.plist", "rb") as f:
+              app = plistlib.load(f)
+          with open("Resources/ControlExtension-Info.plist", "rb") as f:
+              ext = plistlib.load(f)
+          assert app["CFBundleShortVersionString"] == ext["CFBundleShortVersionString"], (
+              f"ShortVersion mismatch: {app['CFBundleShortVersionString']} vs {ext['CFBundleShortVersionString']}"
+          )
+          assert app["CFBundleVersion"] == ext["CFBundleVersion"], (
+              f"BundleVersion mismatch: {app['CFBundleVersion']} vs {ext['CFBundleVersion']}"
+          )
+          ver = app["CFBundleShortVersionString"]
+          with open("scripts/make_release.sh", "r", encoding="utf-8") as f:
+              rel = f.read()
+          assert f'VERSION="${{1:-{ver}}}"' in rel, f"make_release.sh default version out of sync with {ver}"
+          print(f"PASS: Info.plist, ControlExtension-Info.plist, and make_release.sh synced at v{ver} (build {app['CFBundleVersion']}).")
+          PY
+
+  build-and-test:
+    name: Build, Unit Tests & App Bundle (macOS 26)
+    needs: hygiene
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Run Swift unit tests
+        run: swift test -v
+
+      - name: Build release app bundle & verify ad-hoc signature
+        run: |
+          SIGN_IDENTITY="-" ./build_app.sh
+          codesign --verify --deep --strict --verbose=2 build/Shhifter.app

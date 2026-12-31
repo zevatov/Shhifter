@@ -57,16 +57,65 @@ final class AudioMixerEngine {
     private let volumeDefaultsKey = "LiquidMixer.SavedAppVolumes"
     private let muteDefaultsKey = "LiquidMixer.SavedAppMutes"
 
-    private static let idleTapGraceSeconds: Double = 6.0
-    private static let idleTapGraceToleranceSeconds: Double = 0.5
-    private static let activePollInterval: TimeInterval = 1.5
-    private static let activePollTolerance: TimeInterval = 0.25
-    private static let tappedBackgroundPollInterval: TimeInterval = 3.0
-    private static let tappedBackgroundPollTolerance: TimeInterval = 0.5
-    private static let idlePollInterval: TimeInterval = 8.0
-    private static let idlePollTolerance: TimeInterval = 2.0
+    enum TapLifecycleAction: Equatable, Sendable {
+        case none
+        case startOrRebuildTap
+        case stopImmediately
+        case scheduleIdleGraceStop
+    }
+
+    struct PollSchedule: Equatable, Sendable {
+        let interval: TimeInterval
+        let tolerance: TimeInterval
+    }
+
+    nonisolated static let idleTapGraceSeconds: Double = 6.0
+    nonisolated static let idleTapGraceToleranceSeconds: Double = 0.5
+    nonisolated static let activePollInterval: TimeInterval = 1.5
+    nonisolated static let activePollTolerance: TimeInterval = 0.25
+    nonisolated static let tappedBackgroundPollInterval: TimeInterval = 3.0
+    nonisolated static let tappedBackgroundPollTolerance: TimeInterval = 0.5
+    nonisolated static let idlePollInterval: TimeInterval = 8.0
+    nonisolated static let idlePollTolerance: TimeInterval = 2.0
     private static let processRefreshCoalesceMs: Int = 50
     private static let wakeFollowUpRefreshMs: Int = 800
+
+    nonisolated static func wantsCustomGain(volume: Float, isMuted: Bool) -> Bool {
+        isMuted || volume < 0.999
+    }
+
+    nonisolated static func desiredPollSchedule(
+        isSystemSleeping: Bool,
+        isPanelVisible: Bool,
+        hasActiveTaps: Bool
+    ) -> PollSchedule? {
+        if isSystemSleeping {
+            return nil
+        } else if isPanelVisible {
+            return PollSchedule(interval: activePollInterval, tolerance: activePollTolerance)
+        } else if hasActiveTaps {
+            return PollSchedule(interval: tappedBackgroundPollInterval, tolerance: tappedBackgroundPollTolerance)
+        } else {
+            return PollSchedule(interval: idlePollInterval, tolerance: idlePollTolerance)
+        }
+    }
+
+    nonisolated static func tapLifecycleAction(
+        isRunningOutput: Bool,
+        wantsCustomGain: Bool,
+        hasActiveTap: Bool,
+        needsTapRebuild: Bool
+    ) -> TapLifecycleAction {
+        if isRunningOutput {
+            if wantsCustomGain {
+                return (!hasActiveTap || needsTapRebuild) ? .startOrRebuildTap : .none
+            }
+            return hasActiveTap ? .stopImmediately : .none
+        } else if hasActiveTap {
+            return wantsCustomGain ? .scheduleIdleGraceStop : .stopImmediately
+        }
+        return .none
+    }
 
     private init() {
         loadPersistedAppStates()
@@ -389,7 +438,7 @@ final class AudioMixerEngine {
             let existing = trackedStreams.first(where: { $0.id == key })
             let volume = existing?.volume ?? entry.bundleID.flatMap { savedVolumes[$0] } ?? 1.0
             let isMuted = existing?.isMuted ?? entry.bundleID.flatMap { savedMutes[$0] } ?? false
-            let wantsCustomGain = isMuted || volume < 0.999
+            let wantsCustomGain = Self.wantsCustomGain(volume: volume, isMuted: isMuted)
 
             // Resolve NSImage icon lazily and cache once per app key; never query IconServices
             // while the mixer panel is closed.
@@ -422,26 +471,27 @@ final class AudioMixerEngine {
 
             if entry.isRunningOutput {
                 cancelIdleTapStop(for: key)
-                if wantsCustomGain {
-                    if let active = tapSessions[key] {
-                        if active.processObjectIDs != sortedProcessIDs ||
-                           active.outputDeviceUID != defaultOutputDevice?.uid {
-                            syncTapState(for: stream)
-                        }
-                    } else {
-                        syncTapState(for: stream)
-                    }
-                } else if tapSessions[key] != nil {
-                    stopTap(for: key)
-                }
-            } else if tapSessions[key] != nil {
-                if !wantsCustomGain {
-                    stopTap(for: key)
-                } else {
-                    // Release CoreAudio tap after a short grace window so coreaudiod
-                    // drops PreventUserIdleSystemSleep and returns to ~0% CPU during silence.
-                    scheduleIdleTapStop(for: key)
-                }
+            }
+            let activeTap = tapSessions[key]
+            let needsRebuild = activeTap.map {
+                $0.processObjectIDs != sortedProcessIDs || $0.outputDeviceUID != defaultOutputDevice?.uid
+            } ?? false
+            switch Self.tapLifecycleAction(
+                isRunningOutput: entry.isRunningOutput,
+                wantsCustomGain: wantsCustomGain,
+                hasActiveTap: activeTap != nil,
+                needsTapRebuild: needsRebuild
+            ) {
+            case .startOrRebuildTap:
+                syncTapState(for: stream)
+            case .stopImmediately:
+                stopTap(for: key)
+            case .scheduleIdleGraceStop:
+                // Release CoreAudio tap after a short grace window so coreaudiod
+                // drops PreventUserIdleSystemSleep and returns to ~0% CPU during silence.
+                scheduleIdleTapStop(for: key)
+            case .none:
+                break
             }
 
             stream.hasActiveTap = tapSessions[key] != nil
@@ -866,33 +916,24 @@ final class AudioMixerEngine {
     }
 
     private func updatePollingSchedule() {
-        let desiredInterval: TimeInterval?
-        let tolerance: TimeInterval
-        if isSystemSleeping {
-            desiredInterval = nil
-            tolerance = 0
-        } else if isPanelVisible {
-            desiredInterval = Self.activePollInterval
-            tolerance = Self.activePollTolerance
-        } else if !tapSessions.isEmpty {
-            desiredInterval = Self.tappedBackgroundPollInterval
-            tolerance = Self.tappedBackgroundPollTolerance
-        } else {
-            desiredInterval = Self.idlePollInterval
-            tolerance = Self.idlePollTolerance
-        }
+        let schedule = Self.desiredPollSchedule(
+            isSystemSleeping: isSystemSleeping,
+            isPanelVisible: isPanelVisible,
+            hasActiveTaps: !tapSessions.isEmpty
+        )
+        let desiredInterval = schedule?.interval
 
         guard desiredInterval != currentPollInterval else { return }
         stopPolling()
         currentPollInterval = desiredInterval
 
-        guard let interval = desiredInterval else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        guard let schedule else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: schedule.interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshAppStreams()
             }
         }
-        timer.tolerance = tolerance
+        timer.tolerance = schedule.tolerance
         pollTimer = timer
     }
 
