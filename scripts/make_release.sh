@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.0.2}"
 OUT_DIR="$ROOT_DIR/build/release"
 APP_PATH="$ROOT_DIR/build/Shhifter.app"
 DMG_STAGING="$OUT_DIR/dmg-staging"

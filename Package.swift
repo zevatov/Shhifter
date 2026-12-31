@@ -14,6 +14,7 @@ let package = Package(
             name: "LiquidMixer",
             path: "Sources/LiquidMixer",
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("AVFoundation"),

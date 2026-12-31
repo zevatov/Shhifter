@@ -196,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func openMixerPanel(click: NSPoint? = nil) {
         guard let panel = mixerPanel else { return }
 
+        engine.setPanelVisible(true)
         engine.refreshAll()
 
         let panelSize = panel.frame.size
@@ -261,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func closeMixerPanel() {
+        engine.setPanelVisible(false)
         revealTask?.cancel()
         revealTask = nil
         dismissTask?.cancel()

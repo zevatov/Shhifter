@@ -1,3 +1,4 @@
+import Accelerate
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -136,11 +137,12 @@ final class ProcessTapSession: @unchecked Sendable {
                     if gain == 0 {
                         memset(outPtr, 0, Int(outBuf.mDataByteSize))
                     } else if gain == 1.0 {
-                        memcpy(outPtr, inPtr, sampleCount * MemoryLayout<Float>.size)
-                    } else {
-                        for i in 0..<sampleCount {
-                            outPtr[i] = inPtr[i] * gain
+                        if sampleCount > 0 {
+                            memcpy(outPtr, inPtr, sampleCount * MemoryLayout<Float>.size)
                         }
+                    } else if sampleCount > 0 {
+                        var scalarGain = gain
+                        vDSP_vsmul(inPtr, 1, &scalarGain, outPtr, 1, vDSP_Length(sampleCount))
                     }
                 } else {
                     for i in 0..<sampleCount {

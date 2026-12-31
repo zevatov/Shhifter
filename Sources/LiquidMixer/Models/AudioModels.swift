@@ -58,7 +58,7 @@ struct AppAudioStream: Identifiable, @unchecked Sendable {
     let pid: pid_t
     let bundleID: String?
     let name: String
-    let icon: NSImage?
+    var icon: NSImage?
     var volume: Float
     var isMuted: Bool
     var isRunningOutput: Bool
@@ -66,6 +66,14 @@ struct AppAudioStream: Identifiable, @unchecked Sendable {
 
     var effectiveVolume: Float {
         isMuted ? 0 : volume
+    }
+
+    func hasSameUIState(as other: AppAudioStream) -> Bool {
+        id == other.id &&
+        name == other.name &&
+        volume == other.volume &&
+        isMuted == other.isMuted &&
+        (icon != nil) == (other.icon != nil)
     }
 
     var speakerIconName: String {

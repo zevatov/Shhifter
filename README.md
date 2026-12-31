@@ -14,9 +14,10 @@
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square&logo=open-source-initiative&logoColor=white" alt="MIT License" />
 </p>
 
-> Minimal fork of [nemoyworks/Shhifter](https://github.com/nemoyworks/Shhifter) based on `v1.0.1`.
+> Minimal fork of [nemoyworks/Shhifter](https://github.com/nemoyworks/Shhifter) based on `v1.0.1` (current fork release: **`v1.0.2`**).
 >
 > **Differences from upstream:**
+> - **CoreAudio energy & sleep fix (`v1.0.2`):** stops idle `ProcessTapSession`s after a 6-second grace window when an app stops outputting audio (releasing `coreaudiod`'s `PreventUserIdleSystemSleep` assertion and dropping idle `coreaudiod` CPU from ~10–12% back to ~0%), tears down all taps on `willSleepNotification` and restores only actively playing apps on `didWakeNotification`, adds event-driven CoreAudio listeners (`kAudioProcessPropertyIsRunning` + `kAudioDevicePropertyDeviceIsRunningSomewhere`) with 3-tier adaptive polling (`1.5s` open / `3.0s` tapped background / `8.0s` idle), caches app icons lazily with zero offscreen UI redraws when the panel is closed, and vectorizes steady-state gain scaling with Accelerate `vDSP_vsmul`.
 > - Removed the custom Volume HUD (`VolumeHUDWindow`) so hardware volume keys always use the native macOS HUD with no overlap.
 > - Removed `CGEventTap` media-key interception (`MediaKeyInterceptor`) and the Accessibility prompt banner — **no Accessibility / System & App Protection Override permission is ever requested**.
 > - Kept purely as a clean, minimal per-app volume mixer + output switcher (no EQ, auto-ducking, or extra controls).
