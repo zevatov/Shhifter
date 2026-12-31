@@ -53,8 +53,8 @@ swiftc -O \
 
 cp "$ROOT_DIR/Resources/ControlExtension-Info.plist" "$APPEX_BUNDLE/Contents/Info.plist"
 
-SIGN_IDENTITY="C3E55852E51C522D6A11EC34F15A8C43E01F75CA"
-if ! security find-identity -v -p codesigning | grep -q "$SIGN_IDENTITY"; then
+SIGN_IDENTITY="${SIGN_IDENTITY:-C3E55852E51C522D6A11EC34F15A8C43E01F75CA}"
+if [ "$SIGN_IDENTITY" != "-" ] && ! security find-identity -v -p codesigning | grep -q "$SIGN_IDENTITY"; then
     SIGN_IDENTITY="-"
 fi
 

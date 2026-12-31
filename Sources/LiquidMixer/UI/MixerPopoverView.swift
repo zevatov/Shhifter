@@ -57,7 +57,6 @@ struct MixerPopoverView: View {
 
     @Bindable var engine: AudioMixerEngine
     let presentation: MixerPresentation
-    @State private var hasAccessibility = MediaKeyInterceptor.hasAccessibilityPermission
 
     let onContentSizeChanged: (CGSize) -> Void
 
@@ -74,7 +73,6 @@ struct MixerPopoverView: View {
 
             VStack(spacing: 12) {
                 if engine.audioCapturePermissionDenied { permissionBanner }
-                if !hasAccessibility { accessibilityBanner }
                 appsSection
             }
             .onGeometryChange(for: CGSize.self) { proxy in
@@ -89,15 +87,6 @@ struct MixerPopoverView: View {
         .fixedSize(horizontal: false, vertical: true)
         .opacity(presentation.isPresented ? 1 : 0)
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .onAppear {
-            hasAccessibility = MediaKeyInterceptor.hasAccessibilityPermission
-        }
-        .onReceive(Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()) { _ in
-            let current = MediaKeyInterceptor.hasAccessibilityPermission
-            if current != hasAccessibility {
-                hasAccessibility = current
-            }
-        }
     }
 
     // MARK: - Per-App Streams
@@ -217,43 +206,6 @@ struct MixerPopoverView: View {
                     engine.openSystemAudioCaptureSettings()
                 } label: {
                     Text("Open")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.white.opacity(0.18)))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-        }
-    }
-
-    // MARK: - Accessibility Banner (Volume Keys OSD Replacement)
-
-    private var accessibilityBanner: some View {
-        NativeLiquidGlass(cornerRadius: 22) {
-            HStack(spacing: 10) {
-                Image(systemName: "keyboard.badge.ellipsis")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color.white)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Replace macOS Volume HUD")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                    Text("Grant Accessibility to intercept F11/F12 keys.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.7))
-                }
-
-                Spacer()
-
-                Button {
-                    MediaKeyInterceptor.promptAccessibilityPermission()
-                } label: {
-                    Text("Allow")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 12)

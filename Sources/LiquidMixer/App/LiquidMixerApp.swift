@@ -25,37 +25,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var mixerPanel: KeyableGlassPanel?
     private let mixerPresentation = MixerPresentation()
-    private var hudController: VolumeHUDController?
     private var revealTask: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
     private var eventMonitor: Any?
     private var statusScrollMonitor: Any?
-    private var hotKeyRef: EventHotKeyRef?
     private var mixerKeyRef: EventHotKeyRef?
-    private var mediaKeyInterceptor: MediaKeyInterceptor?
-    private var accessibilityPollTimer: Timer?
 
     private let engine = AudioMixerEngine.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
         setupMixerPanel()
-
-        let hud = VolumeHUDController(engine: engine) { [weak self] in
-            self?.openMixerPanel()
-        }
-        self.hudController = hud
-
-        engine.onExternalVolumeChange = { [weak self] _ in
-            guard let self else { return }
-            let showHUD = UserDefaults.standard.object(forKey: "LiquidMixer.ShowHUD") as? Bool ?? true
-            if showHUD && self.mixerPanel?.isVisible != true {
-                self.hudController?.show()
-            }
-        }
-
         registerGlobalHotKey()
-        setupMediaKeyInterceptor()
         setupDistributedCommands()
 
         DispatchQueue.main.async { [weak self] in
@@ -76,16 +57,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         engine.stopAllTaps()
-        accessibilityPollTimer?.invalidate()
-        mediaKeyInterceptor?.stop()
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
         }
         if let statusScrollMonitor {
             NSEvent.removeMonitor(statusScrollMonitor)
-        }
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
         }
         if let mixerKeyRef {
             UnregisterEventHotKey(mixerKeyRef)
@@ -118,10 +94,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return event
             }
             self.engine.stepMasterVolume(delta: delta)
-            let showHUD = UserDefaults.standard.object(forKey: "LiquidMixer.ShowHUD") as? Bool ?? true
-            if showHUD && self.mixerPanel?.isVisible != true {
-                self.hudController?.show()
-            }
             return nil
         }
     }
@@ -181,12 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.mixerPanel = panel
     }
 
-    @objc private func toggleHUD() {
-        let defaults = UserDefaults.standard
-        let enabled = defaults.object(forKey: "LiquidMixer.ShowHUD") as? Bool ?? true
-        defaults.set(!enabled, forKey: "LiquidMixer.ShowHUD")
-    }
-
     @objc private func toggleLaunchAtLogin() {
         let service = SMAppService.mainApp
         do {
@@ -205,9 +171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
             closeMixerPanel()
             let menu = NSMenu()
-            let hud = menu.addItem(withTitle: "Show Volume HUD", action: #selector(toggleHUD), keyEquivalent: "")
-            hud.target = self
-            hud.state = (UserDefaults.standard.object(forKey: "LiquidMixer.ShowHUD") as? Bool ?? true) ? .on : .off
             let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
             login.target = self
             login.state = SMAppService.mainApp.status == .enabled ? .on : .off
@@ -234,7 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = mixerPanel else { return }
 
         engine.refreshAll()
-        hudController?.hideNow()
 
         let panelSize = panel.frame.size
         let pointer = click ?? NSEvent.mouseLocation
@@ -322,9 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Global shortcuts
 
     private func registerGlobalHotKey() {
-        let hotKeyID = EventHotKeyID(signature: OSType(0x4C4D5852), id: 1) // 'LMXR'
-        let modifiers = UInt32(optionKey | cmdKey)
-        let keyCode = UInt32(kVK_ANSI_V)
+        let signature = OSType(0x4C4D5852) // 'LMXR'
 
         var eventSpec = EventTypeSpec(
             eventClass: OSType(kEventClassKeyboard),
@@ -341,14 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                         EventParamType(typeEventHotKeyID), nil,
                                         MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
                       key.signature == 0x4C4D5852 else { return OSStatus(eventNotHandledErr) }
-                let id = key.id
                 let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
                 Task { @MainActor in
-                    if id == 2 {
-                        delegate.openMixerPanel()
-                    } else {
-                        delegate.hudController?.show()
-                    }
+                    delegate.openMixerPanel()
                 }
                 return noErr
             },
@@ -358,10 +313,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             nil
         )
 
-        RegisterEventHotKey(keyCode, modifiers, hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
         let result = RegisterEventHotKey(
             UInt32(kVK_ANSI_M), UInt32(controlKey | optionKey | cmdKey),
-            EventHotKeyID(signature: hotKeyID.signature, id: 2),
+            EventHotKeyID(signature: signature, id: 2),
             GetApplicationEventTarget(), 0, &mixerKeyRef
         )
         if result == noErr {
@@ -371,43 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: - Media Key Interception & Control Center Commands
-
-    private func setupMediaKeyInterceptor() {
-        let interceptor = MediaKeyInterceptor { [weak self] key in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let step: Float = 1.0 / 16.0
-                switch key {
-                case .up:
-                    self.engine.stepMasterVolume(delta: step)
-                case .down:
-                    self.engine.stepMasterVolume(delta: -step)
-                case .mute:
-                    self.engine.toggleMasterMute()
-                }
-                if self.mixerPanel?.isVisible != true {
-                    self.hudController?.show()
-                }
-            }
-        }
-        self.mediaKeyInterceptor = interceptor
-
-        if !interceptor.start() {
-            // Poll briefly until user grants Accessibility permission.
-            accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, let interceptor = self.mediaKeyInterceptor else {
-                        return
-                    }
-                    if interceptor.start() {
-                        self.accessibilityPollTimer?.invalidate()
-                        self.accessibilityPollTimer = nil
-                    }
-                }
-            }
-        }
-    }
+    // MARK: - Control Center Commands
 
     private func setupDistributedCommands() {
         let center = DistributedNotificationCenter.default()
@@ -428,7 +346,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.engine.toggleMasterMute()
-                self?.hudController?.show()
             }
         }
     }
