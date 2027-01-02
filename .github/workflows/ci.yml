@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   hygiene:
-    name: Secret Scan & Release Hygiene
+    name: Secret Scan & Hygiene
     runs-on: ubuntu-latest
     env:
       SECRET_SCAN_PATTERN: 'your_github_repo|\?key=|[?&](api_key|apikey|access_token|token)=|AIzaSy[A-Za-z0-9_-]{30,}'
@@ -33,20 +33,22 @@ jobs:
             exit 1
           fi
 
-      - name: Scan Sources/ and scripts/ for leaked secrets
+      - name: Zero-Leak & forbidden artifact scan
         run: |
-          set -o pipefail
-          if grep -REnI "$SECRET_SCAN_PATTERN" Sources/ scripts/; then
-            echo "FATAL: potential secret found." >&2
+          set -euo pipefail
+          if git ls-files | grep -E '(^\.env($|\.)|\.(xcodeproj|pem|p12|key|cer|crt|dmg|app)$)'; then
+            echo "FATAL: Forbidden generated or secret artifact committed!" >&2
             exit 1
-          else
-            rc=$?
-            if [ "$rc" -ne 1 ]; then
-              echo "FATAL: grep failed with rc=$rc" >&2
-              exit 1
-            fi
-            echo "PASS: 0 leaked secrets in Sources/ and scripts/."
           fi
+          if git grep -nE '(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)' -- ':!.github/workflows/ci.yml'; then
+            echo "FATAL: Potential secret token or private key detected!" >&2
+            exit 1
+          fi
+          if grep -REnI "$SECRET_SCAN_PATTERN" Sources/ scripts/; then
+            echo "FATAL: potential secret found in Sources/ or scripts/." >&2
+            exit 1
+          fi
+          echo "PASS: 0 leaked secrets and 0 forbidden artifacts."
 
       - name: Check bash syntax & plist version consistency
         run: |
@@ -54,7 +56,7 @@ jobs:
           bash -n build_app.sh
           bash -n scripts/make_release.sh
           python3 - <<'PY'
-          import plistlib, re, sys
+          import plistlib
           with open("Resources/Info.plist", "rb") as f:
               app = plistlib.load(f)
           with open("Resources/ControlExtension-Info.plist", "rb") as f:
@@ -74,7 +76,7 @@ jobs:
           PY
 
   build-and-test:
-    name: Build, Unit Tests & App Bundle (macOS 26)
+    name: Build, Unit Tests & Clean Release (macOS 26)
     needs: hygiene
     runs-on: macos-26
     steps:
@@ -89,6 +91,22 @@ jobs:
 
       - name: Run Swift unit tests
         run: swift test -v
+
+      - name: Verify clean Release build (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -scheme LiquidMixer \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/ci-release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_STYLE="Manual" \
+            -quiet
+          test -x build/ci-release/Build/Products/Release/LiquidMixer
+          file build/ci-release/Build/Products/Release/LiquidMixer
+          rm -rf build/ci-release
 
       - name: Build release app bundle & verify ad-hoc signature
         run: |
